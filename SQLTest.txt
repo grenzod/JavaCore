@@ -1,0 +1,139 @@
+CREATE DATABASE IF NOT EXISTS testSql;
+USE testSql;
+
+-- 1. Tạo bảng Danh mục Hạn mức giao dịch (HMGD)
+CREATE TABLE DanhMucHMGD (
+    ID INT PRIMARY KEY AUTO_INCREMENT, 
+    GiaTri DECIMAL(18, 2) NOT NULL,    
+    ThoiHan DATETIME NOT NULL              
+);
+
+-- 2. Tạo bảng Khách Hàng
+CREATE TABLE KhachHang (
+    ID INT PRIMARY KEY AUTO_INCREMENT,
+    MaKhachHang VARCHAR(50) NOT NULL,
+    CIF VARCHAR(20) NOT NULL UNIQUE,   
+    TGD DECIMAL(18, 2) DEFAULT 0,      
+    DanhMucHMGD_ID INT,                
+    
+    CONSTRAINT FK_KhachHang_HMGD FOREIGN KEY (DanhMucHMGD_ID) REFERENCES DanhMucHMGD(ID)
+);
+
+-- 3. Tạo bảng Lệnh (Giao dịch)
+CREATE TABLE Lenh (
+    ID INT PRIMARY KEY AUTO_INCREMENT,
+    MaLenh VARCHAR(50) NOT NULL,
+    CIF VARCHAR(20) NOT NULL,          
+    GiaTriGiaoDich DECIMAL(18, 2) NOT NULL,
+    NgayDatLenh DATETIME DEFAULT CURRENT_TIMESTAMP,
+    
+    CONSTRAINT FK_Lenh_KhachHang FOREIGN KEY (CIF) REFERENCES KhachHang(CIF)
+);
+
+
+// CHECK Thời hạn Giao dịch
+DELIMITER //
+CREATE PROCEDURE sp_CheckThoiHanGiaoDich (
+    IN p_CIF VARCHAR(20),
+    IN p_NgayDatLenh DATETIME
+)
+BEGIN
+    DECLARE v_ThoiHanHMGD DATETIME;
+
+    SELECT dm.ThoiHan INTO v_ThoiHanHMGD
+    FROM KhachHang kh
+    JOIN DanhMucHMGD dm ON kh.DanhMucHMGD_ID = dm.ID
+    WHERE kh.CIF = p_CIF;
+
+    IF v_ThoiHanHMGD IS NULL THEN
+        SELECT 'Fail: Khong tim thay thong tin han muc' AS KetQua;
+    ELSEIF v_ThoiHanHMGD >= p_NgayDatLenh THEN
+        SELECT 'Pass' AS KetQua;
+    ELSE
+        SELECT 'Fail' AS KetQua;
+    END IF;
+END //
+DELIMITER ;
+
+
+// CHECK Hạn mức Giao dịch của khách hàng
+DELIMITER //
+CREATE PROCEDURE sp_CheckHanMucTien(
+    IN p_CIF VARCHAR(20),
+    IN p_GiaTriGiaoDich DECIMAL(18, 2)
+)
+BEGIN
+    DECLARE v_TGD_HienTai DECIMAL(18, 2);
+    DECLARE v_HanMuc_Max DECIMAL(18, 2);
+    
+    SELECT kh.TGD, dm.GiaTri INTO v_TGD_HienTai, v_HanMuc_Max
+    FROM KhachHang kh
+    JOIN DanhMucHMGD dm ON kh.DanhMucHMGD_ID = dm.ID
+    WHERE kh.CIF = p_CIF;
+    
+    IF (v_TGD_HienTai + p_GiaTriGiaoDich) <= v_HanMuc_Max THEN
+        SELECT 'Pass' AS KetQua;
+    ELSE
+        SELECT 'Fail' AS KetQua;
+    END IF;
+
+END //
+DELIMITER ;
+
+
+// CHECK Thời hạn và HMGD (hạn mức giao dịch) của khách hàng
+DELIMITER //
+CREATE PROCEDURE sp_ThucHienGiaoDich(
+    IN p_CIF VARCHAR(20),
+    IN p_MaLenh VARCHAR(50),
+    IN p_GiaTriGiaoDich DECIMAL(18, 2),
+    IN p_NgayDatLenh DATETIME
+)
+BEGIN
+    -- Khai báo biến lưu thông tin lấy từ DB
+    DECLARE v_ThoiHanHMGD DATETIME;
+    DECLARE v_TGD_HienTai DECIMAL(18, 2);
+    DECLARE v_HanMuc_Max DECIMAL(18, 2);
+    
+    -- Khai báo biến cờ (Flag) để lưu trạng thái Pass/Fail
+    DECLARE v_CheckTime VARCHAR(10) DEFAULT 'Fail';
+    DECLARE v_CheckMoney VARCHAR(10) DEFAULT 'Fail';
+
+    SELECT dm.ThoiHan, kh.TGD, dm.GiaTri 
+    INTO v_ThoiHanHMGD, v_TGD_HienTai, v_HanMuc_Max
+    FROM KhachHang kh
+    JOIN DanhMucHMGD dm ON kh.DanhMucHMGD_ID = dm.ID
+    WHERE kh.CIF = p_CIF;
+
+    -- CHECK 1: Kiểm tra Thời hạn
+    IF v_ThoiHanHMGD >= p_NgayDatLenh THEN
+        SET v_CheckTime = 'Pass';
+    END IF;
+
+    -- CHECK 2: Kiểm tra Hạn mức Tiền
+    IF (v_TGD_HienTai + p_GiaTriGiaoDich) <= v_HanMuc_Max THEN
+        SET v_CheckMoney = 'Pass';
+    END IF;
+
+    -- TỔNG HỢP KẾT QUẢ (Decision Making)
+    IF v_CheckTime = 'Pass' AND v_CheckMoney = 'Pass' THEN
+        -- TH1: Cả 2 đều Pass => YES (Tạo lệnh)
+        
+        -- Tạo dòng mới trong bảng Lệnh
+        INSERT INTO Lenh (MaLenh, CIF, GiaTriGiaoDich, NgayDatLenh)
+        VALUES (p_MaLenh, p_CIF, p_GiaTriGiaoDich, p_NgayDatLenh);
+        
+        -- Cập nhật lại TGD cho khách hàng (TGD cũ + Giao dịch mới)
+        UPDATE KhachHang
+        SET TGD = TGD + p_GiaTriGiaoDich
+        WHERE CIF = p_CIF;
+        
+        SELECT 'Yes: Giao dich thanh cong' AS TrangThai;
+        
+    ELSE
+        -- TH2: Một trong hai (hoặc cả 2) Fail => NO (Hủy lệnh)
+        SELECT CONCAT('No: Huy Lenh (Loi Thoi Gian: ', v_CheckTime, ', Loi Tien: ', v_CheckMoney, ')') AS TrangThai;
+    END IF;
+
+END //
+DELIMITER ;
